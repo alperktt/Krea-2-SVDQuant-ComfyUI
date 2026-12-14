@@ -24,7 +24,7 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "KREA 2 TURBO + LoRA - SVDQuant W4A4\n\nSame graph as the plain Turbo one, with LoRA loaders inserted between\nthe checkpoint loader and the sampler.\n\n1. USE THIS NODE, NOT THE STOCK ONE. On a quantized checkpoint the\n   stock LoraLoaderModelOnly has to dequantize the 4-bit weight, add\n   the LoRA, and requantize it -- which throws away the format and\n   quantizes the LoRA delta to 4 bits along with it. This node\n   attaches the LoRA as a parallel branch instead:\n   (W + BA)x == Wx + B(Ax), so the quantized weight is never touched.\n\n2. CHECK THE CONSOLE. The node prints what it matched, e.g.\n     224 quantized layers, 32 normal layers\n   If it says 0 quantized layers, the LoRA does not target this model\n   and nothing will change. That line is the first thing to look at\n   when a LoRA \"does nothing\".\n\n3. STACKING. Chain more of these nodes, one per LoRA. The whole stack\n   is refolded each time, so strengths stay exact no matter how many\n   you chain, and the cost stays one pair of GEMMs. The second loader\n   here is bypassed (ctrl-B) -- unmute it to use it.\n\n4. RANK MATTERS HERE. Without a LoRA, branch ranks 64/128/256 measure\n   the same. With one, rank 256 wins clearly and rank 64 loses most of\n   its advantage. If you use LoRAs, download rank 256.\n\n5. adapters INPUT. Only affects LoKr / LoHa / OFT, which cannot fold\n   into the branch. \"bypass\" is exact and costs ~1.8s per model call\n   at 1440x1920; \"bake\" is free per-step but requantizes the delta.\n   A plain up/down LoRA ignores this setting entirely."
+        "KREA 2 TURBO + LoRA - SVDQuant W4A4\n\nSame graph as the plain Turbo one, with LoRA loaders inserted between\nthe checkpoint loader and the sampler.\n\n1. USE THIS NODE, NOT THE STOCK ONE. On a quantized checkpoint the\n   stock LoraLoaderModelOnly has to dequantize the 4-bit weight, add\n   the LoRA, and requantize it -- which throws away the format and\n   quantizes the LoRA delta to 4 bits along with it. This node\n   attaches the LoRA as a parallel branch instead:\n   (W + BA)x == Wx + B(Ax), so the quantized weight is never touched.\n\n2. CHECK THE CONSOLE. The node prints what it matched, e.g.\n     224 quantized layers, 32 normal layers\n   If it says 0 quantized layers, the LoRA does not target this model\n   and nothing will change. That line is the first thing to look at\n   when a LoRA \"does nothing\".\n\n3. STACKING. Chain more of these nodes, one per LoRA. The whole stack\n   is refolded each time, so strengths stay exact no matter how many\n   you chain, and the cost stays one pair of GEMMs. The second loader\n   here is bypassed (ctrl-B) -- unmute it to use it.\n\n4. RANK MATTERS HERE. Without a LoRA, branch ranks 64/128/256 measure\n   the same. With one, rank 256 wins clearly and rank 64 loses most of\n   its advantage. If you use LoRAs, download rank 256.\n\n5. adapters INPUT. Only affects LoKr / LoHa / OFT, which cannot fold\n   directly into the branch:\n   - \"bypass\"    exact, costs ~1.8s per model call at 1440x1920\n   - \"svd delta\" decomposes the delta via low-rank SVD at load time\n                 into the branch (no per-step overhead, base untouched)\n   - \"bake\"      free per-step, but requantizes the delta to 4 bits\n   A plain up/down LoRA ignores this setting entirely."
       ],
       "title": "READ ME FIRST",
       "color": "#432",
@@ -169,8 +169,7 @@
           "name": "model",
           "type": "MODEL",
           "links": [
-            2,
-            3
+            2
           ],
           "slot_index": 0
         }
@@ -212,7 +211,9 @@
         {
           "name": "model",
           "type": "MODEL",
-          "links": [],
+          "links": [
+            3
+          ],
           "slot_index": 0
         }
       ],
@@ -504,7 +505,7 @@
     ],
     [
       3,
-      5,
+      6,
       0,
       10,
       0,

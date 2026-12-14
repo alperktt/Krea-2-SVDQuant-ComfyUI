@@ -115,6 +115,7 @@ OFT. A plain up/down LoRA ignores it.
 | value | cost | what happens |
 |---|---|---|
 | `bypass` (default) | ~1.8 s per model call at 1440x1920 | exact; the 4-bit weight is never touched |
+| `svd delta` | none per step (one-time SVD at load) | decomposes the adapter delta via `torch.svd_lowrank` (max rank 64) and merges it into the low-rank branch; the 4-bit weight is never touched |
 | `bake` | none per step | ComfyUI rewrites the weight once and the adapter delta is quantized to 4 bits with it |
 
 ## Building your own checkpoint

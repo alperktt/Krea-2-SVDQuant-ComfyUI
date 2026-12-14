@@ -1,6 +1,6 @@
 """Contact sheets for the fidelity_bench renders, so a human can judge them directly.
 
-    python tools/contact_sheet.py --output-dir <ComfyUI/output> [--arm base] [--cell 640]
+    python tools/contact_sheet.py --output-dir <ComfyUI/output> [--variant turbo|base] [--arm base] [--cell 640]
 
 One sheet per prompt: columns are checkpoints, rows are seeds, every tile labelled. The
 BF16 reference is forced into the first column so the eye has a fixed anchor to compare
@@ -74,15 +74,17 @@ def build_sheet(cells: dict, checkpoints: list, seeds: list, cell_px: int, title
     return sheet
 
 
-def main() -> int:
+def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--output-dir", required=True,
-                    help="the ComfyUI output directory (reads its fb/ subfolder)")
+                    help="the ComfyUI output directory (reads its fb/ or fb_base/ subfolder)")
+    ap.add_argument("--variant", default="turbo", choices=sorted(fb.VARIANTS),
+                    help="model variant to read (default: turbo)")
     ap.add_argument("--arm", default=None, choices=sorted(fb.ARM_LORA),
                     help="default: one set of sheets per arm present")
     ap.add_argument("--cell", type=int, default=640, help="tile size in px")
-    ap.add_argument("--dest", default=None, help="default: <output-dir>/fb/sheets")
+    ap.add_argument("--dest", default=None, help="default: <output-dir>/<subdir>/sheets")
     ap.add_argument("--optimize", action="store_true",
                     help="slower PNG encode, roughly 20%% smaller")
     # A 7-column sheet is ~4000x1200 px. As PNG that is ~5.7 MB each, so 32 of them is 184 MB
@@ -90,7 +92,9 @@ def main() -> int:
     # scale of the differences these sheets exist to show.
     ap.add_argument("--jpeg", type=int, default=None, metavar="QUALITY",
                     help="write .jpg at this quality instead of .png (90 is a good default)")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
+
+    fb.select_variant(args.variant)
 
     out_root = os.path.join(args.output_dir, fb.SUBDIR)
     images = fb.index(out_root)

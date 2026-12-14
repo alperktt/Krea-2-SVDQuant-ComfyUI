@@ -113,6 +113,7 @@ class Graph:
             node["color"], node["bgcolor"] = colour
         self.nodes.append(node)
         self._api[nid] = {"class_type": class_type, "title": title, "api": api,
+                          "mode": mode,
                           "widgets": [(n, v) for n, v in widgets if n is not None]}
         return nid
 
@@ -161,12 +162,47 @@ class Graph:
         """
         keep = [n["id"] for n in self.nodes if self._api[n["id"]]["api"]]
         renum = {old: str(i + 1) for i, old in enumerate(keep)}
+        nodes_by_id = {n["id"]: n for n in self.nodes}
+        # (dst_id, dst_slot) -> (src_id, src_slot) for bypass resolution
+        incoming = {(dst, dst_slot): (src, src_slot)
+                    for _lid, src, src_slot, dst, dst_slot, _type in self.links}
+
+        def resolve_source(src: int, src_slot: int) -> tuple[int, int] | None:
+            seen = set()
+            while src not in renum:
+                if src in seen:
+                    return None
+                seen.add(src)
+                meta = self._api.get(src)
+                if meta is None or meta["mode"] != 4:
+                    return None
+                node = nodes_by_id[src]
+                out_type = node["outputs"][src_slot]["type"]
+                inputs = node["inputs"]
+                in_slot = None
+                if (src_slot < len(inputs)
+                        and inputs[src_slot]["type"] == out_type
+                        and (src, src_slot) in incoming):
+                    in_slot = src_slot
+                else:
+                    for idx, inp in enumerate(inputs):
+                        if inp["type"] == out_type and (src, idx) in incoming:
+                            in_slot = idx
+                            break
+                if in_slot is None:
+                    return None
+                src, src_slot = incoming[(src, in_slot)]
+            return src, src_slot
 
         # dst_node -> {input_name: [src_id, src_slot]}
         wired: dict[int, dict] = {}
         for _lid, src, src_slot, dst, dst_slot, _type in self.links:
-            if src not in renum or dst not in renum:
+            if dst not in renum:
                 continue
+            resolved = resolve_source(src, src_slot)
+            if resolved is None:
+                continue
+            src, src_slot = resolved
             name = next(n for n, i in self._slots[dst]["in"].items() if i == dst_slot)
             wired.setdefault(dst, {})[name] = [renum[src], src_slot]
 
@@ -283,8 +319,11 @@ the checkpoint loader and the sampler.
    its advantage. If you use LoRAs, download rank 256.
 
 5. adapters INPUT. Only affects LoKr / LoHa / OFT, which cannot fold
-   into the branch. "bypass" is exact and costs ~1.8s per model call
-   at 1440x1920; "bake" is free per-step but requantizes the delta.
+   directly into the branch:
+   - "bypass"    exact, costs ~1.8s per model call at 1440x1920
+   - "svd delta" decomposes the delta via low-rank SVD at load time
+                 into the branch (no per-step overhead, base untouched)
+   - "bake"      free per-step, but requantizes the delta to 4 bits
    A plain up/down LoRA ignores this setting entirely."""
 
 DIAG_NOTE = """KREA 2 SVDQUANT - DIAGNOSTICS
@@ -572,7 +611,7 @@ def build_lora():
 
     g.link(loader, "MODEL", lora1, "model")
     g.link(lora1, "model", lora2, "model")
-    g.link(lora1, "model", sampler, "model")
+    g.link(lora2, "model", sampler, "model")
     g.link(clip, "CLIP", pos, "clip")
     g.link(pos, "CONDITIONING", neg, "conditioning")
     g.link(pos, "CONDITIONING", sampler, "positive")

@@ -253,6 +253,7 @@ LoKr plus a txtfusion `.diff`:
 | how | s/step | what you get |
 |---|---|---|
 | `adapters = bypass` (default) | 5.21 | the 4-bit weight is never touched, LoKr is exact |
+| `adapters = svd delta` | — (no per-step adapter overhead) | decomposes the delta via `torch.svd_lowrank` (max rank 64) into the low-rank branch; 4-bit weight is never touched |
 | `adapters = bake` | 3.55 | ComfyUI rewrites the weight once; the LoKr delta is quantized to 4 bits with it |
 | stock `LoraLoaderModelOnly` for everything | 3.22 | same, and the plain LoRA is requantized too |
 | `tools/bake_adapter.py`, LoKr baked before quantization | 3.74* | no adapter at runtime at all, and the branch is refit around the merged weight |
@@ -264,11 +265,13 @@ If your sampler evaluates the model twice per step (`res_2s` and friends), doubl
 figure -- a user's 6-step `res_2s` graph came to 104 s on `bypass` against 82 s on the stock
 loader, which is exactly this table times fourteen model calls.
 
-**Which to use.** Occasional LoKr, quality first: leave it on `bypass`. Swapping LoKrs
-constantly: `bake`. Always the same LoKr: bake it into a checkpoint once with
-`tools/bake_adapter.py` -- it adds the delta to the **bf16** weight and then runs the
-SVDQuant split, so the low-rank branch is fitted against the merged weight instead of the
-LoRA being requantized on top of a finished checkpoint.
+**Which to use.** Occasional LoKr, quality first: leave it on `bypass`. Want zero
+per-step overhead without touching the 4-bit weight: `svd delta` (approximates the delta
+at rank 64 via SVD at load time). Swapping LoKrs constantly when rank-64 SVD isn't enough:
+`bake`. Always the same LoKr: bake it into a checkpoint once with `tools/bake_adapter.py` -- it
+adds the delta to the **bf16** weight and then runs the SVDQuant split, so the low-rank branch
+is fitted against the merged weight instead of the LoRA being requantized on top of a finished
+checkpoint.
 
 Two more consequences worth knowing:
 

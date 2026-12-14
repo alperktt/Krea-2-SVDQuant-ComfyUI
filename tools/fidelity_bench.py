@@ -372,11 +372,6 @@ def paired(a_scores: dict, b_scores: dict) -> dict | None:
 
 
 def score(args) -> int:
-    try:
-        import lpips
-    except ImportError:
-        raise SystemExit("pip install lpips")
-
     out_root = os.path.join(args.output_dir, SUBDIR)
     images = index(out_root)
     if not images:
@@ -386,7 +381,7 @@ def score(args) -> int:
     # A partially-finished generate leaves some cells with more seeds than others, which
     # would weight the reseed floor unevenly across prompts. Restricting to a seed prefix
     # keeps the analysed subset rectangular while the dataset keeps growing.
-    if args.seeds:
+    if args.seeds is not None:
         keep = set(SEEDS[: args.seeds])
         images = {k: {c: p for c, p in cells.items() if c[1] in keep}
                   for k, cells in images.items()}
@@ -400,6 +395,17 @@ def score(args) -> int:
         images = {k: {c: p for c, p in cells.items() if c[0] in wanted}
                   for k, cells in images.items()}
         images = {k: cells for k, cells in images.items() if cells}
+
+    if not images:
+        raise SystemExit(
+            "no fidelity_bench renders in {} match filters (seeds={}, group={})"
+            .format(out_root, args.seeds, args.group)
+        )
+
+    try:
+        import lpips
+    except ImportError:
+        raise SystemExit("pip install lpips")
 
     device = torch.device(args.device)
     net = lpips.LPIPS(net="alex").to(device).eval()
