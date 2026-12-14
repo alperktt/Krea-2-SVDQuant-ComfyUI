@@ -233,15 +233,18 @@ def _make_lora_forward(module, factors, adapters):
     the whole LoRA stack and rebuilds it from scratch.
 
     A no-low-rank checkpoint has quantized layers with no branch and therefore no
-    `_krea2_forward`; there the module's own forward already *is* "quantized weight", so it
-    is the right base. Object patches are applied in `patch_model`, after this runs, so what
-    we capture is the unpatched forward either way.
+    `_krea2_forward` yet; on first touch we cache `module.forward` onto `_krea2_forward`
+    before `patch_model` overwrites `module.forward`, so subsequent queued prompts (before
+    the previous patcher is unpatched) do not chain on top of an earlier LoRA closure.
 
     `factors` is the folded plain-LoRA branch (one pair of GEMMs for the whole stack);
     `adapters` are everything else -- LoKr, LoHa, OFT -- run through ComfyUI's bypass
     contract `g(f(x) + h(x))`, which never materialises a weight delta.
     """
-    base = getattr(module, "_krea2_forward", None) or module.forward
+    base = getattr(module, "_krea2_forward", None)
+    if base is None:
+        base = module.forward
+        module._krea2_forward = base
     l1, l2 = factors if factors else (None, None)
     runners = [_bypass_runner(adapter, strength) for adapter, strength in adapters]
 

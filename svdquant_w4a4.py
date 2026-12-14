@@ -374,12 +374,13 @@ def _install_custom_op(module: torch.nn.Module) -> bool:
                 or module.weight_function or module.bias_function
                 or getattr(module, "comfy_force_cast_weights", False)
                 or getattr(module, "_full_precision_mm", False)
+                or not hasattr(weight, "_qdata")
                 or weight._qdata.device != x.device):
             return original(x, *args, **kwargs)
         qweight, wscales = get_plain(weight)
         bias = module.bias
-        if bias is not None and bias.dtype != x.dtype:
-            bias = bias.to(dtype=x.dtype)
+        if bias is not None:
+            bias = comfy.model_management.cast_to(bias, x.dtype, x.device)
         # The op exists for Dynamo's benefit; an eager call gains nothing from routing
         # through `torch.library` and can skip that dispatch. `is_compiling()` is
         # constant-folded during tracing, so the compiled graph still gets the op node --

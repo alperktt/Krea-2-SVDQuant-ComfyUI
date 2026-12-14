@@ -83,7 +83,10 @@ def _guard(override):
         if mask is not None and torch.is_floating_point(mask):
             return _bail("float attention mask (sage mishandles additive-bias masks)",
                          func, args, kwargs)
-        if _seq_len(args[0], kwargs) < _MIN_SEQ:
+        q = args[0] if len(args) > 0 else kwargs.get("q")
+        k = args[1] if len(args) > 1 else kwargs.get("k")
+        if ((q is not None and _seq_len(q, kwargs) < _MIN_SEQ)
+                or (k is not None and _seq_len(k, kwargs) < _MIN_SEQ)):
             return _bail("attention shorter than one K/V block (sage's CUDA kernel "
                          "returns NaN there)", func, args, kwargs)
         return override(func, *args, **kwargs)

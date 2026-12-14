@@ -15,6 +15,7 @@ docstrings:
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shutil
@@ -24,6 +25,8 @@ import comfy.utils
 import folder_paths
 
 from .quantize_krea2 import (
+    _DEQUANTIZABLE_FORMATS,
+    _FORMAT_ALIASES,
     SAMPLER_HINTS,
     convert,
     derive_out_path,
@@ -43,8 +46,95 @@ _MIN_FREE_ALLINONE = 15 * 1024 ** 3
 _MIN_FREE_INTERMEDIATE = 11 * 1024 ** 3
 
 
+_ALGO_TO_FORMAT = {
+    algo: name for name, algo in _FORMAT_ALIASES.items() if name != "svdq"
+}
+for _fp8_fmt in _DEQUANTIZABLE_FORMATS:
+    _ALGO_TO_FORMAT.setdefault(_fp8_fmt, "fp8")
+
+
 def _free_bytes(path: str) -> int:
-    return shutil.disk_usage(os.path.dirname(os.path.abspath(path))).free
+    d = os.path.dirname(os.path.abspath(path))
+    while d and not os.path.exists(d):
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
+    return shutil.disk_usage(d).free
+
+
+def _validate_act_stats(act_stats: str, format_name: str) -> str | None:
+    """Validate optional activation-stats path for svdq builds."""
+    stats_path = act_stats.strip() or None
+    if stats_path is None:
+        return None
+    if format_name != "svdq":
+        raise RuntimeError("act_stats only applies to format 'svdq': it weights the "
+                           "low-rank branch, and the other formats have no branch.")
+    if not os.path.isabs(stats_path):
+        stats_path = os.path.join(folder_paths.get_output_directory(), stats_path)
+    if not os.path.isfile(stats_path):
+        raise RuntimeError("act_stats file not found: {}".format(stats_path))
+    return stats_path
+
+
+def _inspect_source_dit(dit_src: str, target_format: str) -> tuple[bool, str | None, int]:
+    """Inspect a DiT checkpoint's `.comfy_quant` and `.svdq_l1` keys.
+
+    Returns ``(already_quantized, detected_format, detected_rank)``.
+    Scaled FP8 checkpoints (``_DEQUANTIZABLE_FORMATS``) carry ``.comfy_quant`` markers
+    but can be unpacked back to BF16 by ``convert()``, so they are only treated as
+    already quantized when the requested target format is also ``"fp8"``.
+    """
+    from safetensors import safe_open
+
+    with safe_open(dit_src, framework="pt", device="cpu") as handle:
+        keys = list(handle.keys())
+        quant_keys = [k for k in keys if k.endswith(".comfy_quant")]
+        if not quant_keys:
+            return False, None, 0
+
+        qformats = set()
+        for key in quant_keys:
+            conf = json.loads(bytes(handle.get_tensor(key).tolist()))
+            qfmt = conf.get("format")
+            if qfmt is not None:
+                qformats.add(qfmt)
+
+        if qformats and all(f in _DEQUANTIZABLE_FORMATS for f in qformats) and target_format != "fp8":
+            return False, None, 0
+
+        l1_keys = [k for k in keys if k.endswith(".svdq_l1")]
+        detected_rank = 0
+        if l1_keys:
+            l1_ranks = set()
+            for key in l1_keys:
+                shape = handle.get_slice(key).get_shape()
+                if len(shape) >= 2:
+                    l1_ranks.add(int(shape[1]))
+            if len(l1_ranks) == 1:
+                detected_rank = next(iter(l1_ranks))
+            elif l1_ranks:
+                meta = handle.metadata() or {}
+                meta_rank = meta.get("krea2_svdquant_rank")
+                try:
+                    detected_rank = int(meta_rank) if meta_rank else max(l1_ranks)
+                except (TypeError, ValueError):
+                    detected_rank = max(l1_ranks)
+
+        if l1_keys and "convrot_w4a4" in qformats:
+            detected_format = "svdq"
+        elif "convrot_w4a4" in qformats:
+            detected_format = "w4a4"
+        elif "int8_tensorwise" in qformats:
+            detected_format = "int8"
+        elif qformats:
+            first_qfmt = sorted(qformats)[0]
+            detected_format = _ALGO_TO_FORMAT.get(first_qfmt, first_qfmt)
+        else:
+            detected_format = target_format
+
+        return True, detected_format, detected_rank
 
 
 class Krea2SVDQuantQuantize:
@@ -211,15 +301,7 @@ class Krea2SVDQuantQuantize:
 
         # Same validation the CLI does for --act-stats: a typed path that silently did nothing
         # would produce a checkpoint indistinguishable from a plain one.
-        stats_path = act_stats.strip() or None
-        if stats_path is not None:
-            if format != "svdq":
-                raise RuntimeError("act_stats only applies to format 'svdq': it weights the "
-                                   "low-rank branch, and the other formats have no branch.")
-            if not os.path.isabs(stats_path):
-                stats_path = os.path.join(folder_paths.get_output_directory(), stats_path)
-            if not os.path.isfile(stats_path):
-                raise RuntimeError("act_stats file not found: {}".format(stats_path))
+        stats_path = _validate_act_stats(act_stats, format)
 
         if output_name.strip():
             name = output_name.strip()
@@ -403,7 +485,6 @@ class Krea2SVDQuantQuantizeAllInOne:
 
     def run(self, source_dit, text_encoder, vae, format, te_format, rank, refine_iters,
             groupsize, variant, output_name, overwrite, act_stats="", seed=0):
-        from safetensors import safe_open
         # `.build_all_in_one`, not `.tools.build_all_in_one`: `.comfyignore` keeps `tools/`
         # out of the published package, so the old import raised ImportError for every
         # Registry/Manager install and worked only for a git clone.
@@ -413,10 +494,20 @@ class Krea2SVDQuantQuantizeAllInOne:
         te_src = folder_paths.get_full_path_or_raise("text_encoders", text_encoder)
         vae_src = folder_paths.get_full_path_or_raise("vae", vae)
 
-        fmt, rank = resolve_format(format, rank, rank_was_set=False)
+        already_quantized, detected_format, detected_rank = _inspect_source_dit(dit_src, format)
+        if already_quantized:
+            effective_format = detected_format
+            effective_rank = detected_rank
+            if effective_format in _FORMAT_ALIASES:
+                resolve_format(effective_format, effective_rank, rank_was_set=False)
+            stats_path = None
+        else:
+            fmt, rank = resolve_format(format, rank, rank_was_set=False)
+            effective_format = format
+            effective_rank = rank
+            stats_path = _validate_act_stats(act_stats, format)
 
-        os.makedirs(folder_paths.get_folder_paths("checkpoints")[0], exist_ok=True)
-        dst = self._out_path(output_name, variant, format, rank, te_format)
+        dst = self._out_path(output_name, variant, effective_format, effective_rank, te_format)
 
         if os.path.exists(dst) and not overwrite:
             raise RuntimeError(
@@ -430,19 +521,13 @@ class Krea2SVDQuantQuantizeAllInOne:
                 "roughly {:.0f} GB headroom.".format(
                     free / 1024 ** 3, dst, _MIN_FREE_ALLINONE / 1024 ** 3))
 
+        os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
+
         comfy.model_management.unload_all_models()
         comfy.model_management.soft_empty_cache()
 
-        # Check if DiT is already quantized or needs quantization
-        with safe_open(dit_src, framework="pt", device="cpu") as handle:
-            keys = list(handle.keys())
-        already_quantized = any(k.endswith(".comfy_quant") for k in keys)
         temp_dit = None
-
         if not already_quantized:
-            stats_path = act_stats.strip() or None
-            if stats_path is not None and not os.path.isabs(stats_path):
-                stats_path = os.path.join(folder_paths.get_output_directory(), stats_path)
             # ComfyUI's temp directory rather than models/checkpoints/: a run killed
             # mid-quantize leaves this ~8 GB file behind -- the `finally` below only covers
             # a clean unwind -- and beside the real checkpoints it shows up in every loader
@@ -481,9 +566,9 @@ class Krea2SVDQuantQuantizeAllInOne:
                 text_encoder_path=te_src,
                 vae_path=vae_src,
                 out_path=dst,
-                fmt_name=format,
+                fmt_name=effective_format,
                 te_format=te_format,
-                rank=rank,
+                rank=effective_rank,
                 variant=variant,
                 groupsize=groupsize,
                 device="cuda",
@@ -502,7 +587,7 @@ class Krea2SVDQuantQuantizeAllInOne:
                         "8 GB is still there", temp_dit, exc_info=True)
 
         hint = SAMPLER_HINTS.get(variant)
-        loader = ("Krea2 SVDQuant Checkpoint Loader" if rank else "CheckpointLoaderSimple")
+        loader = ("Krea2 SVDQuant Checkpoint Loader" if effective_rank else "CheckpointLoaderSimple")
         text = "\n".join(x for x in (
             summary, "Load it with {}.".format(loader), hint) if x)
         logging.info("[krea2-svdquant] %s", text)
