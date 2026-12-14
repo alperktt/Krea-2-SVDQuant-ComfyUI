@@ -147,6 +147,7 @@ _DTYPE_STR = {
     torch.int8: "I8", torch.uint8: "U8", torch.bool: "BOOL",
     torch.float8_e4m3fn: "F8_E4M3", torch.float8_e5m2: "F8_E5M2",
 }
+_STR_DTYPE = {v: k for k, v in _DTYPE_STR.items()}
 
 
 class StreamingWriter:
@@ -224,7 +225,7 @@ class StreamingWriter:
         if planned_dtype != expected[1]:
             raise RuntimeError("{}: planned dtype {}, got {}".format(
                 name, expected[1], planned_dtype))
-        buf = t.view(torch.uint8).reshape(-1) if t.dtype not in (torch.uint8,) else t.reshape(-1)
+        buf = t.reshape(-1).view(torch.uint8) if t.dtype not in (torch.uint8,) else t.reshape(-1)
         data = buf.numpy().tobytes()
         if len(data) != expected[3]:
             raise RuntimeError("{}: planned {} bytes, got {}".format(name, expected[3], len(data)))
@@ -297,9 +298,7 @@ def quantize_text_encoder(path: str, fmt: str, groupsize: int, device: str, writ
 
 
 def _slice_dtype(slice_):
-    return {"F32": torch.float32, "F16": torch.float16, "BF16": torch.bfloat16,
-            "I8": torch.int8, "U8": torch.uint8, "I64": torch.int64,
-            "F8_E4M3": torch.float8_e4m3fn}[slice_.get_dtype()]
+    return _STR_DTYPE[slice_.get_dtype()]
 
 
 def _scale_shape(algo: str, out_features: int) -> list[int]:

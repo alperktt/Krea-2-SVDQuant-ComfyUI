@@ -941,7 +941,8 @@ def main():
                     help="svdq = w4a4 residual + SVDQuant low-rank bf16 branch; "
                          "fp8 = float8_e4m3fn, no convrot, no low-rank branch")
     ap.add_argument("--groupsize", type=int, default=256, help="unused for fp8")
-    ap.add_argument("--rank", type=int, default=64, help="low-rank branch budget, svdq only")
+    ap.add_argument("--rank", type=int, default=None,
+                    help="low-rank branch budget, svdq only (default 64)")
     ap.add_argument("--rank-alloc", choices=sorted(RANK_ALLOCATIONS), default="uniform",
                     help="how to spread the rank budget across the eight projection types. "
                          "uniform = same rank everywhere. gqa = byte-neutral reallocation "
@@ -988,8 +989,9 @@ def main():
     # RuntimeError is the shared failure type (see `convert`); the CLI wants SystemExit so it
     # prints one clean line instead of a traceback.
     try:
-        fmt, rank = resolve_format(args.format, args.rank,
-                                   rank_was_set=args.rank != ap.get_default("rank"))
+        fmt, rank = resolve_format(args.format,
+                                   64 if args.rank is None else args.rank,
+                                   rank_was_set=args.rank is not None)
     except RuntimeError as exc:
         raise SystemExit(str(exc)) from None
 

@@ -39,6 +39,7 @@ import torch  # noqa: E402
 # died on `No module named 'comfy'` with nothing to say about why.
 from quantize_krea2 import (  # noqa: E402
     LAYER_PREFIXES,
+    RANK_ALLOCATIONS,
     convert,
     derive_out_path,
     detect_prefix,
@@ -163,8 +164,9 @@ def main():
                     help="repeat to bake several, in order; strength defaults to 1.0")
     ap.add_argument("--format", choices=["int8", "w4a4", "svdq", "fp8"], default="svdq")
     ap.add_argument("--groupsize", type=int, default=256)
-    ap.add_argument("--rank", type=int, default=256)
-    ap.add_argument("--rank-alloc", default="uniform")
+    ap.add_argument("--rank", type=int, default=None,
+                    help="low-rank branch budget, svdq only (default: 256)")
+    ap.add_argument("--rank-alloc", choices=sorted(RANK_ALLOCATIONS), default="uniform")
     ap.add_argument("--refine-iters", type=int, default=100)
     ap.add_argument("--variant", choices=["turbo", "base", "unknown"], default="unknown")
     ap.add_argument("--act-stats", default=None)
@@ -182,7 +184,22 @@ def main():
         except ValueError:
             loras.append((spec, 1.0))
 
-    fmt, rank = resolve_format(args.format, args.rank, rank_was_set=True)
+    if args.act_stats:
+        if args.format != "svdq":
+            raise SystemExit("--act-stats only applies to format 'svdq': it weights the "
+                             "low-rank split, and the other formats have no branch")
+        if not os.path.exists(args.act_stats):
+            raise SystemExit("--act-stats file not found: {}".format(args.act_stats))
+
+    try:
+        fmt, rank = resolve_format(args.format,
+                                   256 if args.rank is None else args.rank,
+                                   rank_was_set=args.rank is not None)
+    except RuntimeError as exc:
+        raise SystemExit(str(exc)) from None
+
+    if args.rank_alloc != "uniform" and not rank:
+        raise SystemExit("--rank-alloc only applies to format 'svdq'")
 
     from safetensors import safe_open
     with safe_open(args.src, framework="pt", device="cpu") as handle:
@@ -202,9 +219,12 @@ def main():
         stem, ext = os.path.splitext(out)
         out = "{}-baked{}".format(stem, ext)
 
-    convert(args.src, out, fmt, args.groupsize, args.device, rank, args.refine_iters,
-            variant=args.variant, rank_alloc=args.rank_alloc, act_stats=args.act_stats,
-            weight_patch=make_weight_patch(patches, applied))
+    try:
+        convert(args.src, out, fmt, args.groupsize, args.device, rank, args.refine_iters,
+                variant=args.variant, rank_alloc=args.rank_alloc, act_stats=args.act_stats,
+                weight_patch=make_weight_patch(patches, applied))
+    except RuntimeError as exc:
+        raise SystemExit(str(exc)) from None
 
     missing = set(patches) - set(applied)
     if missing:
